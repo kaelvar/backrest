@@ -255,6 +255,15 @@ message SummaryDashboardResponse {
 
     int64 protected_bytes = 12; // total bytes processed by the most recent successful/warning backup
     repeated DayStatusBucket history_last_30days = 13; // per-day backup status for the dashboard history strip, oldest first; absent days precede the plan's first backup
+    repeated RepoStatus repo_statuses = 14; // only set for plans with more than one repo: state of each repo, primary first
+  }
+
+  message RepoStatus {
+    string repo_id = 1;
+    OperationStatus last_status = 2; // status of the newest backup to this repo, STATUS_UNKNOWN if there is none
+    int64 last_backup_time_ms = 3; // start of the newest backup to this repo, 0 if there is none
+    int64 last_ok_backup_time_ms = 4; // start of the newest successful (or warning) backup to this repo, 0 if there is none
+    bool overdue = 5; // the newest successful backup to this repo is older than the schedule allows
   }
 
   message BackupChart {
@@ -263,6 +272,7 @@ message SummaryDashboardResponse {
     repeated int64 duration_ms = 3;
     repeated OperationStatus status = 4;
     repeated int64 bytes_added = 5;
+    repeated string repo_id = 6; // repo each backup went to
   }
 
   message DayStatusBucket {

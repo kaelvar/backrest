@@ -518,7 +518,8 @@ func (o *Orchestrator) applyConfigLocked(cfg *v1.Config) ([]discardedTask, bool,
 }
 
 // withoutPendingRepos returns a copy of cfg without repos still waiting for
-// GUID discovery or auto-initialization, and the plans that use them.
+// GUID discovery or auto-initialization. Plans keep the repos that are ready and
+// are only left out when none is.
 func withoutPendingRepos(cfg *v1.Config) *v1.Config {
 	if cfg == nil {
 		return nil
@@ -535,10 +536,15 @@ func withoutPendingRepos(cfg *v1.Config) *v1.Config {
 	cfg = proto.Clone(cfg).(*v1.Config)
 	cfg.Repos = slices.DeleteFunc(cfg.Repos, func(r *v1.Repo) bool { return pending[r.Id] })
 	cfg.Plans = slices.DeleteFunc(cfg.Plans, func(p *v1.Plan) bool {
-		if pending[p.Repo] {
-			zap.L().Warn("skipping plan until its repo is initialized", zap.String("plan", p.Id), zap.String("repo", p.Repo))
+		all := config.PlanRepoIDs(p)
+		if !slices.ContainsFunc(all, func(id string) bool { return pending[id] }) {
+			return false
+		}
+		if !config.RetainPlanRepos(p, func(id string) bool { return !pending[id] }) {
+			zap.L().Warn("skipping plan until its repo is initialized", zap.String("plan", p.Id), zap.Strings("repos", all))
 			return true
 		}
+		zap.L().Warn("plan is missing repos that are not initialized yet", zap.String("plan", p.Id), zap.Strings("repos", all), zap.Strings("ready", config.PlanRepoIDs(p)))
 		return false
 	})
 	return cfg
@@ -642,23 +648,25 @@ func (o *Orchestrator) scheduleDefaultTasksLocked(config *v1.Config) ([]discarde
 	}
 
 	for _, plan := range config.GetPlans() {
-		// Schedule a backup task for the plan
-		repo := repoByID[plan.Repo]
-		if repo == nil {
-			return discarded, fmt.Errorf("repo %q not found for plan %q", plan.Repo, plan.Id)
-		}
+		// Schedule a backup task for each of the plan's repos
+		for _, repoID := range planRepoIDs(plan) {
+			repo := repoByID[repoID]
+			if repo == nil {
+				return discarded, fmt.Errorf("repo %q not found for plan %q", repoID, plan.Id)
+			}
 
-		key := backupKey{instanceID: config.GetInstance(), repoGUID: repo.GetGuid(), planID: plan.GetId()}
-		if activeID := activeScheduledBackups[key]; activeID != 0 {
-			// The queue reset cannot remove a task that has already been dequeued.
-			// Let that task finish before scheduling the next backup.
-			o.pendingBackupAfterReset[key] = activeID
-			continue
-		}
+			key := backupKey{instanceID: config.GetInstance(), repoGUID: repo.GetGuid(), planID: plan.GetId()}
+			if activeID := activeScheduledBackups[key]; activeID != 0 {
+				// The queue reset cannot remove a task that has already been dequeued.
+				// Let that task finish before scheduling the next backup.
+				o.pendingBackupAfterReset[key] = activeID
+				continue
+			}
 
-		t := tasks.NewScheduledBackupTask(repo, plan)
-		if _, err := o.scheduleTaskLocked(t, tasks.TaskPriorityDefault, true); err != nil {
-			return discarded, fmt.Errorf("schedule backup task for plan %q: %w", plan.Id, err)
+			t := tasks.NewScheduledBackupTask(repo, plan)
+			if _, err := o.scheduleTaskLocked(t, tasks.TaskPriorityDefault, true); err != nil {
+				return discarded, fmt.Errorf("schedule backup task for plan %q to repo %q: %w", plan.Id, repoID, err)
+			}
 		}
 	}
 
@@ -702,7 +710,9 @@ func syncMetricSeries(config *v1.Config) {
 	for _, plan := range config.GetPlans() {
 		planIDs = append(planIDs, plan.GetId())
 		for _, taskType := range []string{tasks.TaskTypeBackup, tasks.TaskTypeForget} {
-			expected = append(expected, metric.TaskSeries{RepoID: plan.GetRepo(), PlanID: plan.GetId(), TaskType: taskType})
+			for _, repoID := range planRepoIDs(plan) {
+				expected = append(expected, metric.TaskSeries{RepoID: repoID, PlanID: plan.GetId(), TaskType: taskType})
+			}
 		}
 	}
 	for _, repo := range config.GetRepos() {
@@ -788,8 +798,8 @@ func validateTaskForConfig(t tasks.Task, cfg *v1.Config) error {
 			if plan == nil {
 				return fmt.Errorf("%w: %q", ErrPlanNotFound, planID)
 			}
-			if repoID != "" && plan.Repo != repoID {
-				return fmt.Errorf("%w: plan %q repo changed from %q to %q", ErrPlanNotFound, planID, repoID, plan.Repo)
+			if repoID != "" && !config.PlanUsesRepo(plan, repoID) {
+				return fmt.Errorf("%w: plan %q no longer uses repo %q, it uses %q", ErrPlanNotFound, planID, repoID, config.PlanRepoIDs(plan))
 			}
 		}
 	}
@@ -1216,7 +1226,7 @@ func (o *Orchestrator) handleTaskCompletion(t *stContainer, err error, originalO
 		if !stopped && cfg != nil {
 			key := backupKeyForOp(t.Op)
 			if plan := config.FindPlan(cfg, key.planID); plan != nil {
-				if repo := config.FindRepo(cfg, plan.Repo); repo != nil && repo.GetGuid() == key.repoGUID {
+				if repo := findPlanRepoByGUID(cfg, plan, key.repoGUID); repo != nil {
 					if _, scheduleErr := o.scheduleTaskLocked(tasks.NewScheduledBackupTask(repo, plan), tasks.TaskPriorityDefault, true); scheduleErr != nil && !errors.Is(scheduleErr, ErrOrchestratorStopped) {
 						zap.L().Error("reschedule backup after queue reset", zap.String("plan", key.planID), zap.Error(scheduleErr))
 					}
@@ -1242,6 +1252,22 @@ func (o *Orchestrator) handleTaskCompletion(t *stContainer, err error, originalO
 	}
 
 	return false
+}
+
+// planRepoIDs is config.PlanRepoIDs for functions whose config parameter shadows
+// the package.
+func planRepoIDs(plan *v1.Plan) []string {
+	return config.PlanRepoIDs(plan)
+}
+
+// findPlanRepoByGUID returns the plan's repo with the given GUID, or nil.
+func findPlanRepoByGUID(cfg *v1.Config, plan *v1.Plan, guid string) *v1.Repo {
+	for _, id := range config.PlanRepoIDs(plan) {
+		if repo := config.FindRepo(cfg, id); repo != nil && repo.GetGuid() == guid {
+			return repo
+		}
+	}
+	return nil
 }
 
 // retryTaskLocked sets up a task for retry with backoff. Must be called with o.scheduleMu held.
@@ -1577,7 +1603,7 @@ func (o *Orchestrator) RuntimeState() *v1.RuntimeState {
 }
 
 // PausePlan sets or clears an in-memory scheduled-backup pause for planID and
-// immediately reschedules that plan's default backup task. Passing duration <= 0
+// immediately reschedules that plan's default backup tasks, one per repo. Passing duration <= 0
 // clears any active pause.
 func (o *Orchestrator) PausePlan(planID string, duration time.Duration) (*v1.RuntimeState, error) {
 	o.scheduleMu.Lock()
@@ -1591,9 +1617,11 @@ func (o *Orchestrator) PausePlan(planID string, duration time.Duration) (*v1.Run
 		return nil, fmt.Errorf("pause plan %q: %w", planID, ErrPlanNotFound)
 	}
 	plan = proto.Clone(plan).(*v1.Plan)
-	var repoProto *v1.Repo
-	if r := config.FindRepo(o.config, plan.Repo); r != nil {
-		repoProto = proto.Clone(r).(*v1.Repo)
+	var repoProtos []*v1.Repo
+	for _, repoID := range config.PlanRepoIDs(plan) {
+		if r := config.FindRepo(o.config, repoID); r != nil {
+			repoProtos = append(repoProtos, proto.Clone(r).(*v1.Repo))
+		}
 	}
 	instanceID := o.config.GetInstance()
 	stopped := o.stopped
@@ -1615,7 +1643,7 @@ func (o *Orchestrator) PausePlan(planID string, duration time.Duration) (*v1.Run
 
 	var discarded []discardedTask
 	var scheduleErr error
-	if o.OpLog != nil && repoProto != nil && !stopped {
+	if o.OpLog != nil && len(repoProtos) > 0 && !stopped {
 		o.taskQueue.Filter(func(c *stContainer) bool {
 			if c.isDefault && c.Task != nil && c.Task.Type() == tasks.TaskTypeBackup && c.Task.PlanID() == plan.GetId() {
 				discarded = append(discarded, discardedTask{
@@ -1631,16 +1659,16 @@ func (o *Orchestrator) PausePlan(planID string, duration time.Duration) (*v1.Run
 		}
 		o.cleanupDiscardedOps(discarded)
 
-		key := backupKey{instanceID: instanceID, repoGUID: repoProto.GetGuid(), planID: plan.GetId()}
-		running := false
+		running := make(map[backupKey]bool, len(o.scheduledBackupOps))
 		for _, activeKey := range o.scheduledBackupOps {
-			if activeKey == key {
-				running = true
-				break
-			}
+			running[activeKey] = true
 		}
-		if !running {
-			_, scheduleErr = o.scheduleTaskLocked(tasks.NewScheduledBackupTask(repoProto, plan), tasks.TaskPriorityDefault, true)
+		for _, repoProto := range repoProtos {
+			if running[backupKey{instanceID: instanceID, repoGUID: repoProto.GetGuid(), planID: plan.GetId()}] {
+				continue
+			}
+			_, err := o.scheduleTaskLocked(tasks.NewScheduledBackupTask(repoProto, plan), tasks.TaskPriorityDefault, true)
+			scheduleErr = errors.Join(scheduleErr, err)
 		}
 	}
 	o.scheduleMu.Unlock()

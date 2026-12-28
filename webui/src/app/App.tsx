@@ -52,11 +52,13 @@ import { StatusBanner } from "../components/common/StatusBanner";
 import { uiBuildVersion } from "../state/buildcfg";
 import { ActivityBar } from "../components/layout/ActivityBar";
 import {
+  IconForPlan,
   IconForResource,
   SidebarIconSlot,
   SidebarNavRow,
 } from "../components/layout/SidebarNavRow";
 import LogoSvg from "../../assets/logo.svg";
+import { planRepoGuids } from "../lib/planRepos";
 import { keyBy } from "../lib/util";
 import { Code } from "@connectrpc/connect";
 import { LoginModal } from "../features/auth/LoginModal";
@@ -436,32 +438,23 @@ const PeerInstanceSection = ({
 const SidebarPlanItem = React.memo(
   ({
     plan,
-    repoGuid,
+    repoGuids,
     active,
     readOnly,
     onNav,
     onEdit,
   }: {
     plan: Plan;
-    repoGuid: string | undefined;
+    repoGuids: string[];
     active: boolean;
     readOnly?: boolean;
     onNav: (path: string) => void;
     onEdit: (plan: Plan) => void;
   }) => {
-    const sel = useMemo(
-      () =>
-        create(OpSelectorSchema, {
-          originalInstanceKeyid: "",
-          planId: plan.id,
-          repoGuid: repoGuid,
-        }),
-      [plan.id, repoGuid],
-    );
     const planPath = `/plan/${plan.id}`;
     return (
       <SidebarNavRow
-        icon={<IconForResource selector={sel} />}
+        icon={<IconForPlan planId={plan.id} repoGuids={repoGuids} />}
         label={plan.id}
         tooltipContent={plan.id}
         active={active}
@@ -670,7 +663,7 @@ export const SidebarContent = ({ onClose }: { onClose?: () => void }) => {
                 <SidebarPlanItem
                   key={plan.id}
                   plan={plan}
-                  repoGuid={reposById[plan.repo]?.guid}
+                  repoGuids={planRepoGuids(plan, reposById)}
                   active={isActive(`/plan/${plan.id}`)}
                   readOnly={!configMutable}
                   onNav={handleNav}

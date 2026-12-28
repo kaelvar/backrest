@@ -10,6 +10,7 @@ import (
 
 	"connectrpc.com/connect"
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
+	"github.com/garethgeorge/backrest/internal/config"
 	"github.com/garethgeorge/backrest/internal/env"
 	"github.com/garethgeorge/backrest/internal/oplog"
 	"github.com/garethgeorge/backrest/internal/protoutil"
@@ -45,8 +46,19 @@ func (s *BackrestHandler) GetSummaryDashboard(ctx context.Context, req *connect.
 	for _, repo := range cfg.Repos {
 		repoAccs[repo.GetGuid()] = newSummaryAcc(cutoffMidnight)
 	}
+	// Plans with several repos also get one accumulator per repo: merged, a repo
+	// that keeps failing would be hidden by one that succeeds.
+	planRepoAccs := make(map[planRepoKey]*summaryAcc)
 	for _, plan := range cfg.Plans {
 		planAccs[plan.Id] = newSummaryAcc(cutoffMidnight)
+		if len(plan.AdditionalRepos) == 0 {
+			continue
+		}
+		for _, repoID := range config.PlanRepoIDs(plan) {
+			if repo := config.FindRepo(cfg, repoID); repo != nil {
+				planRepoAccs[planRepoKey{plan.Id, repo.GetGuid()}] = newSummaryAcc(cutoffMidnight)
+			}
+		}
 	}
 	// Track the most recent successful stats operation per repo; used as a
 	// fallback for repos whose backups are managed outside Backrest.
@@ -59,6 +71,9 @@ func (s *BackrestHandler) GetSummaryDashboard(ctx context.Context, req *connect.
 			if acc, ok := planAccs[op.PlanId]; ok {
 				acc.observeBackup(op, backupOp)
 			}
+			if acc, ok := planRepoAccs[planRepoKey{op.PlanId, op.RepoGuid}]; ok {
+				acc.observeBackup(op, backupOp)
+			}
 			if acc, ok := repoAccs[op.RepoGuid]; ok {
 				acc.observeBackup(op, backupOp)
 			}
@@ -66,6 +81,9 @@ func (s *BackrestHandler) GetSummaryDashboard(ctx context.Context, req *connect.
 		}
 		if indexOp := op.GetOperationIndexSnapshot(); indexOp != nil {
 			if acc, ok := planAccs[op.PlanId]; ok {
+				acc.observeIndexedSnapshot(op, indexOp)
+			}
+			if acc, ok := planRepoAccs[planRepoKey{op.PlanId, op.RepoGuid}]; ok {
 				acc.observeIndexedSnapshot(op, indexOp)
 			}
 			if acc, ok := repoAccs[op.RepoGuid]; ok {
@@ -99,11 +117,53 @@ func (s *BackrestHandler) GetSummaryDashboard(ctx context.Context, req *connect.
 	for _, plan := range cfg.Plans {
 		acc := planAccs[plan.Id]
 		acc.resolve(nil)
-		response.PlanSummaries = append(response.PlanSummaries,
-			acc.finalize(plan.Id, now, allowedStaleness(plan.Schedule, now)))
+		staleness := allowedStaleness(plan.Schedule, now)
+		summary := acc.finalize(plan.Id, now, staleness)
+		if len(plan.AdditionalRepos) > 0 {
+			for _, repoID := range config.PlanRepoIDs(plan) {
+				repo := config.FindRepo(cfg, repoID)
+				if repo == nil {
+					continue
+				}
+				repoAcc := planRepoAccs[planRepoKey{plan.Id, repo.GetGuid()}]
+				repoAcc.resolve(nil)
+				addRepoStatus(summary, repoAcc.finalize(repoID, now, staleness), repoAcc.lastOkBackupTimeMs())
+			}
+		}
+		response.PlanSummaries = append(response.PlanSummaries, summary)
 	}
 
 	return connect.NewResponse(response), nil
+}
+
+type planRepoKey struct {
+	planID   string
+	repoGUID string
+}
+
+// addRepoStatus records the state of one of a plan's repos on the plan's summary.
+// A day on which any repo was overdue is overdue for the plan.
+func addRepoStatus(plan, repo *v1.SummaryDashboardResponse_Summary, lastOkBackupMs int64) {
+	status := &v1.SummaryDashboardResponse_RepoStatus{RepoId: repo.Id, LastOkBackupTimeMs: lastOkBackupMs}
+	chart := repo.RecentBackups
+	if len(chart.GetTimestampMs()) > 0 {
+		status.LastStatus = chart.Status[0]
+		status.LastBackupTimeMs = chart.TimestampMs[0]
+	}
+
+	overdueDays := make(map[int64]bool)
+	for _, day := range repo.HistoryLast_30Days {
+		if day.Overdue {
+			overdueDays[day.TimestampMs] = true
+		}
+	}
+	for _, day := range plan.HistoryLast_30Days {
+		day.Overdue = day.Overdue || overdueDays[day.TimestampMs]
+	}
+	if n := len(repo.HistoryLast_30Days); n > 0 {
+		status.Overdue = repo.HistoryLast_30Days[n-1].Overdue
+	}
+	plan.RepoStatuses = append(plan.RepoStatuses, status)
 }
 
 // allowedStaleness converts a schedule to the maximum acceptable gap between
@@ -124,7 +184,7 @@ func allowedStaleness(sched *v1.Schedule, now time.Time) time.Duration {
 func repoAllowedStaleness(cfg *v1.Config, repoID string, now time.Time) time.Duration {
 	var widest time.Duration
 	for _, plan := range cfg.Plans {
-		if plan.Repo != repoID {
+		if !config.PlanUsesRepo(plan, repoID) {
 			continue
 		}
 		if a := allowedStaleness(plan.Schedule, now); a > widest {
@@ -148,6 +208,7 @@ type summaryDayAcc struct {
 
 type chartEntry struct {
 	flowID      int64
+	repoID      string
 	timestampMs int64
 	durationMs  int64
 	status      v1.OperationStatus
@@ -164,6 +225,7 @@ type okBackupCandidate struct {
 type indexedSnapshotEvidence struct {
 	snapshotID string
 	flowID     int64
+	repoID     string
 	startTime  time.Time
 	endTimeMs  int64
 	summary    *v1.SnapshotSummary
@@ -252,7 +314,7 @@ func (a *summaryAcc) observeBackup(op *v1.Operation, backupOp *v1.OperationBacku
 	if rawSummary != nil {
 		summary = rawSummary
 	}
-	a.observeCompletedBackup(startTime, op.UnixTimeEndMs, op.FlowId, op.Status, isOkBackup, summary)
+	a.observeCompletedBackup(startTime, op.UnixTimeEndMs, op.FlowId, op.RepoId, op.Status, isOkBackup, summary)
 
 	if isOkBackup {
 		a.okBackups = append(a.okBackups, okBackupCandidate{
@@ -298,6 +360,7 @@ func (a *summaryAcc) observeIndexedSnapshot(op *v1.Operation, indexOp *v1.Operat
 	ev := indexedSnapshotEvidence{
 		snapshotID: snapID,
 		flowID:     op.FlowId,
+		repoID:     op.RepoId,
 		startTime:  time.UnixMilli(startMs),
 		endTimeMs:  op.UnixTimeEndMs,
 		summary:    snap.Summary,
@@ -311,6 +374,7 @@ func (a *summaryAcc) observeCompletedBackup(
 	startTime time.Time,
 	endTimeMs int64,
 	flowID int64,
+	repoID string,
 	status v1.OperationStatus,
 	isOkBackup bool,
 	summary backupSummary,
@@ -373,6 +437,7 @@ func (a *summaryAcc) observeCompletedBackup(
 	}
 	a.chartEntries = append(a.chartEntries, chartEntry{
 		flowID:      flowID,
+		repoID:      repoID,
 		timestampMs: startTime.UnixMilli(),
 		durationMs:  duration,
 		status:      status,
@@ -409,7 +474,7 @@ func (a *summaryAcc) resolve(repoStats *v1.RepoStats) {
 		if ev.summary != nil {
 			summary = ev.summary
 		}
-		a.observeCompletedBackup(ev.startTime, ev.endTimeMs, ev.flowID, v1.OperationStatus_STATUS_SUCCESS, true, summary)
+		a.observeCompletedBackup(ev.startTime, ev.endTimeMs, ev.flowID, ev.repoID, v1.OperationStatus_STATUS_SUCCESS, true, summary)
 		a.okBackups = append(a.okBackups, okBackupCandidate{
 			startTime:           ev.startTime,
 			snapshotID:          ev.snapshotID,
@@ -479,6 +544,15 @@ func (a *summaryAcc) resolve(repoStats *v1.RepoStats) {
 			a.totalSnapshots = repoStats.SnapshotCount
 		}
 	}
+}
+
+// lastOkBackupTimeMs returns the start of the newest OK backup, or 0 if there is
+// none. It must be called after resolve, which sorts okBackups newest first.
+func (a *summaryAcc) lastOkBackupTimeMs() int64 {
+	if len(a.okBackups) == 0 {
+		return 0
+	}
+	return a.okBackups[0].startTime.UnixMilli()
 }
 
 // finalize builds the summary proto. allowedStaleness > 0 enables overdue
@@ -569,12 +643,14 @@ func (a *summaryAcc) finalize(id string, now time.Time, allowedStaleness time.Du
 		chart.DurationMs = make([]int64, len(entries))
 		chart.Status = make([]v1.OperationStatus, len(entries))
 		chart.BytesAdded = make([]int64, len(entries))
+		chart.RepoId = make([]string, len(entries))
 		for i, e := range entries {
 			chart.FlowId[i] = e.flowID
 			chart.TimestampMs[i] = e.timestampMs
 			chart.DurationMs[i] = e.durationMs
 			chart.Status[i] = e.status
 			chart.BytesAdded[i] = e.bytesAdded
+			chart.RepoId[i] = e.repoID
 		}
 	}
 

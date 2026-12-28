@@ -739,21 +739,32 @@ func (s *BackrestHandler) GetOperations(ctx context.Context, req *connect.Reques
 
 // scheduleTaskAndWait schedules the task and blocks until it completes or ctx is cancelled, returning the task's error.
 func (s *BackrestHandler) scheduleTaskAndWait(ctx context.Context, t tasks.Task, priority int) error {
-	if err := ctx.Err(); err != nil {
+	wait, err := s.queueTask(ctx, t, priority)
+	if err != nil {
 		return err
+	}
+	return wait()
+}
+
+// queueTask schedules the task and returns a function that blocks until it completes or ctx is cancelled, returning the task's error.
+func (s *BackrestHandler) queueTask(ctx context.Context, t tasks.Task, priority int) (func() error, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	errCh := make(chan error, 1)
 	if _, err := s.orchestrator.ScheduleTask(t, priority, func(e error) {
 		errCh <- e
 	}); err != nil {
-		return err
+		return nil, err
 	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case err := <-errCh:
-		return err
-	}
+	return func() error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case err := <-errCh:
+			return err
+		}
+	}, nil
 }
 
 func (s *BackrestHandler) Backup(ctx context.Context, req *connect.Request[v1.BackupRequest]) (*connect.Response[emptypb.Empty], error) {
@@ -761,14 +772,59 @@ func (s *BackrestHandler) Backup(ctx context.Context, req *connect.Request[v1.Ba
 	if err != nil {
 		return nil, withLookupCode(err)
 	}
-	repo, err := s.orchestrator.GetRepo(plan.Repo)
-	if err != nil {
-		return nil, withLookupCode(err)
+
+	// The orchestrator leaves out repos that are not initialized yet: take the
+	// list from the config so that a missing one is reported, not skipped.
+	repoIDs := config.PlanRepoIDs(plan)
+	if cfg, err := s.config.Get(); err == nil {
+		if configured := config.FindPlan(cfg, plan.Id); configured != nil {
+			repoIDs = config.PlanRepoIDs(configured)
+		}
 	}
-	if err := s.scheduleTaskAndWait(ctx, tasks.NewOneoffBackupTask(repo, plan, time.Now(), req.Msg.DryRun), tasks.TaskPriorityInteractive); err != nil {
+	if len(repoIDs) == 1 {
+		if err := s.backupPlanToRepo(ctx, plan, repoIDs[0], req.Msg.DryRun); err != nil {
+			return nil, withLookupCode(err)
+		}
+		return connect.NewResponse(&emptypb.Empty{}), nil
+	}
+
+	// One backup per repo, all queued up front. A repo that fails does not keep
+	// the others from being backed up; every failure is reported at the end.
+	errs := make([]error, len(repoIDs))
+	waits := make([]func() error, len(repoIDs))
+	for i, repoID := range repoIDs {
+		waits[i], errs[i] = s.queuePlanBackup(ctx, plan, repoID, req.Msg.DryRun)
+	}
+	for i, repoID := range repoIDs {
+		if errs[i] == nil {
+			errs[i] = waits[i]()
+		}
+		if errs[i] != nil {
+			errs[i] = fmt.Errorf("repo %q: %w", repoID, errs[i])
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
 		return nil, withLookupCode(err)
 	}
 	return connect.NewResponse(&emptypb.Empty{}), nil
+}
+
+func (s *BackrestHandler) backupPlanToRepo(ctx context.Context, plan *v1.Plan, repoID string, dryRun bool) error {
+	wait, err := s.queuePlanBackup(ctx, plan, repoID, dryRun)
+	if err != nil {
+		return err
+	}
+	return wait()
+}
+
+// queuePlanBackup queues a one-off backup of plan to one of its repos and returns
+// a function that waits for its outcome.
+func (s *BackrestHandler) queuePlanBackup(ctx context.Context, plan *v1.Plan, repoID string, dryRun bool) (func() error, error) {
+	repo, err := s.orchestrator.GetRepo(repoID)
+	if err != nil {
+		return nil, err
+	}
+	return s.queueTask(ctx, tasks.NewOneoffBackupTask(repo, plan, time.Now(), dryRun), tasks.TaskPriorityInteractive)
 }
 
 func (s *BackrestHandler) Forget(ctx context.Context, req *connect.Request[v1.ForgetRequest]) (*connect.Response[v1.ScheduleTaskResponse], error) {

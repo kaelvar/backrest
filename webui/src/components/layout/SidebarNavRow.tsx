@@ -1,11 +1,18 @@
 import React from "react";
+import { create } from "@bufbuild/protobuf";
 import { Box, Flex, IconButton, Text, chakra } from "@chakra-ui/react";
 import { keyframes } from "@emotion/react";
 import { FiAlertTriangle, FiCheckCircle, FiEdit2, FiLoader } from "react-icons/fi";
 import { OperationStatus } from "../../../gen/ts/v1/operations_pb";
-import type { OpSelector } from "../../../gen/ts/v1/service_pb";
+import {
+  type OpSelector,
+  OpSelectorSchema,
+} from "../../../gen/ts/v1/service_pb";
 import { colorForStatus } from "../../api/flowDisplayAggregator";
-import { useResourceStatus } from "../../api/resourceStatus";
+import {
+  useResourceStatus,
+  useWorstResourceStatus,
+} from "../../api/resourceStatus";
 import { Tooltip } from "../ui/tooltip";
 
 const spin = keyframes`
@@ -150,6 +157,23 @@ export const IconForResource = React.memo(
     const status = useResourceStatus(selector);
     return iconForStatus(status);
   },
+);
+
+/** Status of a plan: the worst one among its repos. */
+export const IconForPlan = React.memo(
+  ({ planId, repoGuids }: { planId: string; repoGuids: string[] }) => {
+    const base = { originalInstanceKeyid: "", planId };
+    const status = useWorstResourceStatus(
+      repoGuids.length > 0
+        ? repoGuids.map((repoGuid) =>
+            create(OpSelectorSchema, { ...base, repoGuid }),
+          )
+        : [create(OpSelectorSchema, base)],
+    );
+    return iconForStatus(status);
+  },
+  (a, b) =>
+    a.planId === b.planId && a.repoGuids.join() === b.repoGuids.join(),
 );
 
 const iconForStatus = (status: OperationStatus) => {

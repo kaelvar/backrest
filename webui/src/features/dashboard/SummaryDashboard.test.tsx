@@ -884,4 +884,88 @@ describe("SummaryDashboard", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText(m.dashboard_hero_warn())).not.toBeInTheDocument();
   });
+
+  describe("plan with several repos", () => {
+    const nowMs = Date.now();
+    const config = makeConfig({
+      repos: [
+        makeRepo({ id: "main", guid: "g-main" }),
+        makeRepo({ id: "offsite", guid: "g-offsite" }),
+      ],
+      plans: [
+        makePlan({ id: "p", repo: "main", additionalRepos: ["offsite"] }),
+      ],
+    });
+    const mockSummary = (offsite: {
+      lastStatus: OperationStatus;
+      lastOkBackupTimeMs: bigint;
+      overdue?: boolean;
+    }) =>
+      vi.mocked(backrestService.getSummaryDashboard).mockResolvedValue(
+        create(SummaryDashboardResponseSchema, {
+          planSummaries: [
+            {
+              id: "p",
+              protectedBytes: 5n,
+              recentBackups: {
+                flowId: [2n, 1n],
+                timestampMs: [BigInt(nowMs), BigInt(nowMs - 60_000)],
+                durationMs: [60_000n, 60_000n],
+                status: [
+                  OperationStatus.STATUS_SUCCESS,
+                  OperationStatus.STATUS_SUCCESS,
+                ],
+                bytesAdded: [1n, 1n],
+                repoId: ["offsite", "main"],
+              },
+              repoStatuses: [
+                {
+                  repoId: "main",
+                  lastStatus: OperationStatus.STATUS_SUCCESS,
+                  lastBackupTimeMs: BigInt(nowMs),
+                  lastOkBackupTimeMs: BigInt(nowMs),
+                },
+                { repoId: "offsite", ...offsite },
+              ],
+              historyLast30days: makeEmpty30DayBuckets(nowMs, false),
+            },
+          ],
+        }),
+      );
+    const threeDaysAgo = BigInt(nowMs - 3 * MS_PER_DAY - 60_000);
+
+    it("lists every destination and stays green when all repos are fine", async () => {
+      mockSummary({
+        lastStatus: OperationStatus.STATUS_SUCCESS,
+        lastOkBackupTimeMs: BigInt(nowMs),
+      });
+      renderWithProviders(<SummaryDashboard />, { config });
+
+      expect(await screen.findByText("main, offsite")).toBeInTheDocument();
+      expect(screen.getByText(m.dashboard_hero_ok())).toBeInTheDocument();
+      expect(screen.queryByText(/last good backup/)).not.toBeInTheDocument();
+      // Each run in the activity list names its own repo.
+      expect(screen.getByText(/ · offsite$/)).toBeInTheDocument();
+      expect(screen.getByText(/ · main$/)).toBeInTheDocument();
+    });
+
+    it.each([
+      ["failed", { lastStatus: OperationStatus.STATUS_ERROR, lastOkBackupTimeMs: threeDaysAgo }, 3, m.dashboard_hero_err],
+      ["overdue", { lastStatus: OperationStatus.STATUS_SUCCESS, lastOkBackupTimeMs: threeDaysAgo, overdue: true }, 3, m.dashboard_hero_warn],
+      ["never backed up", { lastStatus: OperationStatus.STATUS_UNKNOWN, lastOkBackupTimeMs: 0n }, 0, m.dashboard_hero_warn],
+    ])("names a repo that is %s though the newest backup succeeded", async (_, offsite, days, hero) => {
+      mockSummary(offsite);
+      renderWithProviders(<SummaryDashboard />, { config });
+
+      const when = days
+        ? m.dashboard_time_days_ago({ count: days })
+        : m.dashboard_time_never();
+      expect(
+        await screen.findByText(
+          m.dashboard_card_repo_problem({ repo: "offsite", when }),
+        ),
+      ).toBeInTheDocument();
+      expect(screen.getAllByText(hero())[0]).toBeInTheDocument();
+    });
+  });
 });

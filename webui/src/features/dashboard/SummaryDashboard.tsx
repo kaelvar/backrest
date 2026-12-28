@@ -37,6 +37,7 @@ import {
   OpSelectorSchema,
   SummaryDashboardResponse,
   SummaryDashboardResponse_Summary,
+  type SummaryDashboardResponse_RepoStatus,
 } from "../../../gen/ts/v1/service_pb";
 import { PeerState } from "../../../gen/ts/v1sync/syncservice_pb";
 import { create } from "@bufbuild/protobuf";
@@ -55,6 +56,7 @@ import {
 import { DataListItem, DataListRoot } from "../../components/ui/data-list";
 import { EmptyState } from "../../components/ui/empty-state";
 import { formatBytes, formatDuration, formatTime } from "../../lib/formatting";
+import { planRepoIds } from "../../lib/planRepos";
 import { useConfig } from "../../app/provider";
 import { useSyncStates } from "../../state/peerStates";
 import { estimatedServerNowMs, useRuntimeState } from "../../state/runtimeState";
@@ -261,6 +263,22 @@ interface SummaryStatus {
   color: string;
 }
 
+// The repos of a plan that need attention, for plans that have several: the other
+// repos' good backups must not hide one that failed, is overdue or was never
+// backed up to. A plan that never ran at all is idle, not in trouble.
+function planRepoProblems(
+  summary: SummaryDashboardResponse_Summary,
+): { repo: SummaryDashboardResponse_RepoStatus; state: PlanState }[] {
+  const hasRun = summary.repoStatuses.some((r) => r.lastOkBackupTimeMs > 0n);
+  return summary.repoStatuses.flatMap((repo) => {
+    const state = planState(repo.lastStatus, false);
+    if (state === "err" || state === "warn") return [{ repo, state }];
+    if (repo.overdue || (hasRun && repo.lastOkBackupTimeMs === 0n))
+      return [{ repo, state: "warn" as const }];
+    return [];
+  });
+}
+
 function summaryStatus(
   summary: SummaryDashboardResponse_Summary,
 ): SummaryStatus {
@@ -287,6 +305,13 @@ function summaryStatus(
     state = "noSnapshots";
   } else {
     state = planState(latestStatus, running);
+  }
+  // With several repos the newest backup only speaks for one of them.
+  if (!running) {
+    for (const problem of planRepoProblems(summary)) {
+      if (STATE_SEVERITY[problem.state] > STATE_SEVERITY[state])
+        state = problem.state;
+    }
   }
 
   return { latestTs, running, state, color: STATE_COLORS[state] };
@@ -680,7 +705,8 @@ const PlanCard = ({
     [config, planCfg?.repo],
   );
   const schedLine = scheduleText(planCfg?.schedule);
-  const destLabel = planCfg?.repo ?? "";
+  const destLabel = planRepoIds(planCfg).join(", ");
+  const repoProblems = planRepoProblems(summary);
   const nextMs = Number(summary.nextBackupTimeMs ?? 0);
   const runtimeState = useRuntimeState();
   const pausedUntilMs = runtimeState.pausedPlansUntilMs[summary.id] ?? 0;
@@ -715,6 +741,27 @@ const PlanCard = ({
             {m.plan_paused_until({ time: formatTime(pausedUntilMs) })}
           </StatusPill>
         </Box>
+      )}
+
+      {repoProblems.length > 0 && (
+        <Flex mt={2} gap={2} wrap="wrap">
+          {repoProblems.map(({ repo, state }) => (
+            <StatusPill
+              key={repo.repoId}
+              size="xs"
+              tone={STATE_PILL_TONE[state]}
+              icon={<FiAlertTriangle />}
+            >
+              {m.dashboard_card_repo_problem({
+                repo: repo.repoId,
+                when:
+                  repo.lastOkBackupTimeMs > 0n
+                    ? agoText(Number(repo.lastOkBackupTimeMs))
+                    : m.dashboard_time_never(),
+              })}
+            </StatusPill>
+          ))}
+        </Flex>
       )}
 
       {/* Progress bar when running */}
@@ -844,6 +891,7 @@ const RepoCard = ({
 
 interface ActivityRow {
   planId: string;
+  repoId: string;
   flowId: bigint;
   status: OperationStatus;
   timestampMs: number;
@@ -873,7 +921,7 @@ const RecentActivity = ({
   const destByPlan = useMemo(() => {
     const map = new Map<string, string>();
     for (const plan of config?.plans ?? []) {
-      map.set(plan.id, plan.repo ?? "");
+      map.set(plan.id, plan.repo);
     }
     return map;
   }, [config]);
@@ -892,6 +940,7 @@ const RecentActivity = ({
           continue;
         all.push({
           planId: s.id,
+          repoId: rb.repoId[i] ?? "",
           flowId: rb.flowId[i],
           status,
           timestampMs: Number(rb.timestampMs[i]),
@@ -920,7 +969,7 @@ const RecentActivity = ({
     <Card.Root borderRadius="2xl" shadow="sm" overflow="hidden">
       {rows.map((row, i) => {
         const dotColor = STATE_COLORS[planState(row.status, false)];
-        const dest = destByPlan.get(row.planId);
+        const dest = row.repoId || destByPlan.get(row.planId);
 
         // Muted secondary line: relative + absolute time, duration, destination.
         const detailParts: string[] = [agoText(row.timestampMs)];
@@ -936,7 +985,7 @@ const RecentActivity = ({
 
         return (
           <chakra.button
-            key={`${row.planId}-${row.flowId}`}
+            key={`${row.planId}-${row.repoId}-${row.flowId}`}
             type="button"
             w="full"
             textAlign="left"

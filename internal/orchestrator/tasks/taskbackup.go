@@ -29,11 +29,20 @@ type BackupTask struct {
 
 var _ Task = &BackupTask{}
 
+// backupTaskName names the repo only when the plan has several, since each gets
+// its own task.
+func backupTaskName(repo *v1.Repo, plan *v1.Plan) string {
+	if len(plan.GetAdditionalRepos()) == 0 {
+		return fmt.Sprintf("backup for plan %q", plan.GetId())
+	}
+	return fmt.Sprintf("backup for plan %q to repo %q", plan.GetId(), repo.GetId())
+}
+
 func NewScheduledBackupTask(repo *v1.Repo, plan *v1.Plan) *BackupTask {
 	return &BackupTask{
 		BaseTask: BaseTask{
 			TaskType:   TaskTypeBackup,
-			TaskName:   fmt.Sprintf("backup for plan %q", plan.Id),
+			TaskName:   backupTaskName(repo, plan),
 			TaskRepo:   repo,
 			TaskPlanID: plan.Id,
 		},
@@ -44,7 +53,7 @@ func NewOneoffBackupTask(repo *v1.Repo, plan *v1.Plan, at time.Time, dryRun bool
 	return &BackupTask{
 		BaseTask: BaseTask{
 			TaskType:   TaskTypeBackup,
-			TaskName:   fmt.Sprintf("backup for plan %q", plan.Id),
+			TaskName:   backupTaskName(repo, plan),
 			TaskRepo:   repo,
 			TaskPlanID: plan.Id,
 		},

@@ -44,6 +44,7 @@ import {
 import { backrestService } from "../../api/client";
 import { clone, create, equals, fromJson, toJson } from "@bufbuild/protobuf";
 import * as m from "../../paraglide/messages";
+import { Checkbox } from "../../components/ui/checkbox";
 import { Field } from "../../components/ui/field";
 import { RetentionPolicyView } from "../../components/common/RetentionPolicyView";
 import {
@@ -400,6 +401,14 @@ export const AddPlanModal = ({
     ],
   });
 
+  // Repos the plan can also back up to, including any it lists that no longer
+  // exist so that they can be unticked.
+  const additionalRepos: string[] = formData.additionalRepos ?? [];
+  const additionalRepoChoices = formData.repo
+    ? Array.from(new Set([...allRepos.map((r) => r.id), ...additionalRepos]))
+        .filter((id) => id !== formData.repo)
+    : [];
+
   const sections: SectionDef[] = [
     { id: "details", label: m.op_row_details(), icon: <FiFileText size={14} /> },
     { id: "scope", label: m.add_plan_modal_scope(), icon: <FiFolder size={14} /> },
@@ -506,7 +515,13 @@ export const AddPlanModal = ({
                 collection={repoOptions}
                 size="sm"
                 value={[getField(["repo"])]}
-                onValueChange={(e: any) => updateField(["repo"], e.value[0])}
+                onValueChange={(e: any) => {
+                  updateField(["repo"], e.value[0]);
+                  updateField(
+                    ["additionalRepos"],
+                    additionalRepos.filter((id) => id !== e.value[0]),
+                  );
+                }}
                 disabled={!!template}
                 width="full"
               >
@@ -561,6 +576,34 @@ export const AddPlanModal = ({
                 </SelectContent>
               </SelectRoot>
             </Field>
+
+            {!isRemoteEdit && additionalRepoChoices.length > 0 && (
+              <Field
+                label={m.add_plan_modal_field_additional_repos()}
+                helperText={m.add_plan_modal_field_additional_repos_tooltip()}
+              >
+                <Stack gap={2}>
+                  {additionalRepoChoices.map((id) => (
+                    <Checkbox
+                      key={id}
+                      size="sm"
+                      checked={additionalRepos.includes(id)}
+                      onCheckedChange={(e: any) =>
+                        updateField(
+                          ["additionalRepos"],
+                          e.checked
+                            ? [...additionalRepos, id]
+                            : additionalRepos.filter((other) => other !== id),
+                        )
+                      }
+                      data-testid={`add-plan-additional-repo-${id}`}
+                    >
+                      {id}
+                    </Checkbox>
+                  ))}
+                </Stack>
+              </Field>
+            )}
           </Stack>
         </SectionCard>
       </TwoPaneSection>

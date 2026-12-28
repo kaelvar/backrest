@@ -1,8 +1,8 @@
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
 import { create } from "@bufbuild/protobuf";
 import { Box, Flex, Heading } from "@chakra-ui/react";
 import cronstrue from "cronstrue";
-import { FiDatabase, FiEdit2, FiEye, FiPauseCircle, FiPlay } from "react-icons/fi";
+import { FiAlertTriangle, FiDatabase, FiEdit2, FiEye, FiPauseCircle, FiPlay } from "react-icons/fi";
 import {
   Plan,
   RetentionPolicy,
@@ -25,6 +25,7 @@ import {
 import { alerts, formatErrorAlert } from "../../components/common/Alerts";
 import { useShowModal } from "../../components/common/ModalManager";
 import { ResourceActionHeader } from "../../components/common/ResourceActionHeader";
+import { IconForPlan } from "../../components/layout/SidebarNavRow";
 import { StatusPill } from "../../components/common/StatusPill";
 import { Button } from "../../components/ui/button";
 import { Link } from "../../components/ui/link";
@@ -37,6 +38,7 @@ import {
 } from "../../components/ui/tabs";
 import { MAX_OPERATION_HISTORY } from "../../constants";
 import { formatTime } from "../../lib/formatting";
+import { planRepoIds } from "../../lib/planRepos";
 import * as m from "../../paraglide/messages";
 import { OperationListView } from "../operations/OperationListView";
 import { OperationTreeView } from "../operations/OperationTreeView";
@@ -129,7 +131,13 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
   const [config] = useConfig();
   const configMutable = canMutateConfig(useCapabilities());
   const showModal = useShowModal();
-  const repo = config?.repos.find((r) => r.id === plan.repo);
+  // The repo whose history is shown and that the repo actions apply to.
+  const repoIds = planRepoIds(plan);
+  const [selectedRepoId, setSelectedRepoId] = useState(plan.repo);
+  const activeRepoId = repoIds.includes(selectedRepoId)
+    ? selectedRepoId
+    : plan.repo;
+  const repo = config?.repos.find((r) => r.id === activeRepoId);
   const runtimeState = useRuntimeState();
   const pausedUntilMs = runtimeState.pausedPlansUntilMs[plan.id] ?? 0;
   const isPaused = pausedUntilMs > estimatedServerNowMs(runtimeState);
@@ -174,7 +182,7 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
       alerts.info(m.repo_info_unlocking());
       await backrestService.doRepoTask(
         create(DoRepoTaskRequestSchema, {
-          repoId: plan.repo!,
+          repoId: activeRepoId,
           task: DoRepoTaskRequest_Task.UNLOCK,
         }),
       );
@@ -239,7 +247,7 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
     return (
       <Flex gap={4} align="center" wrap="wrap">
         <Heading size="lg" color="fg.error" minW={0} overflowWrap="anywhere">
-          {m.plan_repo_not_found({ repo: plan.repo!, planId: plan.id! })}
+          {m.plan_repo_not_found({ repo: activeRepoId, planId: plan.id! })}
         </Heading>
         <Button
           variant="outline"
@@ -306,17 +314,20 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
         primaryTestId="plan-backup-now"
         metadata={
           <>
-            <Link
-              href={`#/repo/${repo.id}`}
-              display="inline-flex"
-              alignItems="center"
-              gap={1}
-              color="fg.muted"
-              _hover={{ color: "fg", textDecoration: "underline" }}
-            >
-              <FiDatabase />
-              {repo.id}
-            </Link>
+            {repoIds.map((id) => (
+              <Link
+                key={id}
+                href={`#/repo/${id}`}
+                display="inline-flex"
+                alignItems="center"
+                gap={1}
+                color="fg.muted"
+                _hover={{ color: "fg", textDecoration: "underline" }}
+              >
+                <FiDatabase />
+                {id}
+              </Link>
+            ))}
             {pathCount > 0 && (
               <StatusPill size="xs" tone="neutral">
                 {pathCount === 1
@@ -422,7 +433,38 @@ export const PlanView = ({ plan }: React.PropsWithChildren<{ plan: Plan }>) => {
         </Box>
       )}
 
-      <TabsRoot defaultValue="tree" lazyMount unmountOnExit>
+      {repoIds.length > 1 && (
+        <Flex
+          role="group"
+          aria-label={m.add_plan_modal_field_repository()}
+          gap={2}
+          mb={3}
+          wrap="wrap"
+        >
+          {repoIds.map((id) => {
+            const guid = config?.repos.find((r) => r.id === id)?.guid;
+            return (
+              <Button
+                key={id}
+                size="sm"
+                variant={id === activeRepoId ? "subtle" : "outline"}
+                aria-pressed={id === activeRepoId}
+                onClick={() => setSelectedRepoId(id)}
+                data-testid={`plan-repo-${id}`}
+              >
+                {guid ? (
+                  <IconForPlan planId={plan.id} repoGuids={[guid]} />
+                ) : (
+                  <FiAlertTriangle />
+                )}
+                {id}
+              </Button>
+            );
+          })}
+        </Flex>
+      )}
+
+      <TabsRoot key={repo.id} defaultValue="tree" lazyMount unmountOnExit>
         <TabsList>
           <TabsTrigger value="tree" data-testid="view-tab-tree">
             {m.repo_tab_tree()}

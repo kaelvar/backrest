@@ -104,29 +104,52 @@ const unregister = (key: string) => {
   }
 };
 
+// Most to least worth showing when several resources share one status icon.
+const STATUS_SEVERITY: OperationStatus[] = [
+  OperationStatus.STATUS_INPROGRESS,
+  OperationStatus.STATUS_ERROR,
+  OperationStatus.STATUS_SYSTEM_CANCELLED,
+  OperationStatus.STATUS_WARNING,
+  OperationStatus.STATUS_USER_CANCELLED,
+  OperationStatus.STATUS_UNKNOWN,
+  OperationStatus.STATUS_PENDING,
+  OperationStatus.STATUS_SUCCESS,
+];
+
+export const worstStatus = (all: OperationStatus[]): OperationStatus =>
+  STATUS_SEVERITY.find((s) => all.includes(s)) ??
+  OperationStatus.STATUS_UNKNOWN;
+
 /**
  * Hook that returns the OperationStatus for a given selector.
  * Shares a single global operation event subscription across all consumers.
  */
-export const useResourceStatus = (selector: OpSelector): OperationStatus => {
-  const key = JSON.stringify(selector);
-  const [status, setStatus] = useState<OperationStatus>(
-    () => statuses.get(key) ?? OperationStatus.STATUS_UNKNOWN,
-  );
+export const useResourceStatus = (selector: OpSelector): OperationStatus =>
+  useWorstResourceStatus([selector]);
+
+/** Like useResourceStatus, for the worst status among several selectors. */
+export const useWorstResourceStatus = (
+  selectorList: OpSelector[],
+): OperationStatus => {
+  const keys = selectorList.map((s) => JSON.stringify(s));
+  const current = (ks: string[]) =>
+    worstStatus(
+      ks.map((k) => statuses.get(k) ?? OperationStatus.STATUS_UNKNOWN),
+    );
+  const [status, setStatus] = useState<OperationStatus>(() => current(keys));
 
   useEffect(() => {
-    const k = register(selector);
-    const listener = () => {
-      setStatus(statuses.get(k) ?? OperationStatus.STATUS_UNKNOWN);
-    };
+    const registered = selectorList.map(register);
+    const listener = () => setStatus(current(registered));
     listeners.add(listener);
-    // Sync in case status was fetched between render and effect
+    // Sync in case a status was fetched between render and effect
     listener();
     return () => {
       listeners.delete(listener);
-      unregister(k);
+      registered.forEach(unregister);
     };
-  }, [key]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [keys.join("\n")]);
 
   return status;
 };

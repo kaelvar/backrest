@@ -454,4 +454,66 @@ describe("AddPlanModal", () => {
       ).not.toBeInTheDocument(),
     );
   });
+
+  it("adds and removes additional repos on an existing plan", async () => {
+    const user = newUser();
+    const template = makePlan({
+      id: "p",
+      repo: "r1",
+      additionalRepos: ["r2"],
+      paths: ["/data"],
+    });
+    const config = makeConfig({
+      repos: ["r1", "r2", "r3"].map((id) => makeRepo({ id, guid: "g-" + id })),
+      plans: [template],
+    });
+    vi.mocked(backrestService.setConfig).mockResolvedValue(config);
+    renderModal({ config, template });
+
+    const box = (id: string) =>
+      within(
+        screen.getByTestId(`add-plan-additional-repo-${id}`),
+      ).getByRole("checkbox");
+    await screen.findByTestId("add-plan-additional-repo-r2");
+    // The primary repo is not offered as an additional one.
+    expect(
+      screen.queryByTestId("add-plan-additional-repo-r1"),
+    ).not.toBeInTheDocument();
+    expect(box("r2")).toBeChecked();
+    expect(box("r3")).not.toBeChecked();
+
+    await user.click(box("r2"));
+    await user.click(box("r3"));
+    await submit(user);
+
+    await waitFor(() => expect(backrestService.setConfig).toHaveBeenCalled());
+    const saved = vi.mocked(backrestService.setConfig).mock.calls[0][0] as Config;
+    expect(saved.plans[0].repo).toBe("r1");
+    expect(saved.plans[0].additionalRepos).toEqual(["r3"]);
+  });
+
+  it("drops a repo from the additional ones when it becomes the primary", async () => {
+    const user = newUser();
+    const config = makeConfig({
+      repos: ["r1", "r2"].map((id) => makeRepo({ id, guid: "g-" + id })),
+    });
+    vi.mocked(backrestService.setConfig).mockResolvedValue(config);
+    renderModal({ config });
+    await screen.findByText(m.app_menu_add_plan());
+    await typeName(user, config, "p");
+    await selectRepo(user, "r1");
+    await user.click(
+      within(
+        await screen.findByTestId("add-plan-additional-repo-r2"),
+      ).getByRole("checkbox"),
+    );
+    await selectRepo(user, "r2");
+    await addPath(user, "/home");
+    await submit(user);
+
+    await waitFor(() => expect(backrestService.setConfig).toHaveBeenCalled());
+    const saved = vi.mocked(backrestService.setConfig).mock.calls[0][0] as Config;
+    expect(saved.plans[0].repo).toBe("r2");
+    expect(saved.plans[0].additionalRepos).toEqual([]);
+  });
 });

@@ -35,7 +35,12 @@ vi.mock("../operations/OperationListView", () => ({
   OperationListView: () => <div data-testid="operation-list-view-stub" />,
 }));
 vi.mock("../operations/OperationTreeView", () => ({
-  OperationTreeView: () => <div data-testid="operation-tree-view-stub" />,
+  OperationTreeView: ({ req }: any) => (
+    <div
+      data-testid="operation-tree-view-stub"
+      data-repo-guid={req.selector.repoGuid}
+    />
+  ),
 }));
 
 const config = makeConfig({
@@ -456,5 +461,55 @@ describe("PlanView", () => {
       expect(screen.queryByText(expectedLabel)).not.toBeInTheDocument();
       expect(screen.queryByTestId("plan-resume")).not.toBeInTheDocument();
     });
+  });
+
+  it("switches the history and the repo actions between the plan's repos", async () => {
+    vi.mocked(backrestService.doRepoTask).mockResolvedValue({} as any);
+    const twoRepos = makeConfig({
+      repos: [
+        makeRepo({ id: "main", guid: "g-main" }),
+        makeRepo({ id: "offsite", guid: "g-offsite" }),
+      ],
+      plans: [
+        makePlan({ id: "p", repo: "main", additionalRepos: ["offsite"] }),
+      ],
+    });
+    const { user } = renderWithProviders(
+      <PlanView plan={twoRepos.plans[0]} />,
+      { config: twoRepos },
+    );
+
+    const offsite = await screen.findByTestId("plan-repo-offsite");
+    expect(screen.getByTestId("plan-repo-main")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTestId("operation-tree-view-stub")).toHaveAttribute(
+      "data-repo-guid",
+      "g-main",
+    );
+
+    await user.click(offsite);
+    expect(offsite).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() =>
+      expect(screen.getByTestId("operation-tree-view-stub")).toHaveAttribute(
+        "data-repo-guid",
+        "g-offsite",
+      ),
+    );
+
+    await openMenu(user);
+    await user.click(await screen.findByText(m.repo_button_unlock()));
+    await waitFor(() =>
+      expect(backrestService.doRepoTask).toHaveBeenCalledWith(
+        expect.objectContaining({ repoId: "offsite" }),
+      ),
+    );
+  });
+
+  it("does not offer a repo choice when the plan has a single repo", async () => {
+    renderWithProviders(<PlanView plan={plan} />, { config });
+    expect(await screen.findByText("test-plan")).toBeInTheDocument();
+    expect(screen.queryByTestId("plan-repo-test-repo")).not.toBeInTheDocument();
   });
 });

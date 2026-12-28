@@ -9,7 +9,6 @@ import {
   type Repo,
 } from "../../../gen/ts/v1/config_pb";
 import {
-  OpSelectorSchema,
   type DockerContainer,
 } from "../../../gen/ts/v1/service_pb";
 import { backrestService } from "../../api/client";
@@ -21,7 +20,7 @@ import {
 import { alerts, formatErrorAlert } from "../../components/common/Alerts";
 import { useShowModal } from "../../components/common/ModalManager";
 import {
-  IconForResource,
+  IconForPlan,
   SidebarIconSlot,
   SidebarNavRow,
 } from "../../components/layout/SidebarNavRow";
@@ -38,6 +37,7 @@ import {
   MenuSeparator,
   MenuTrigger,
 } from "../../components/ui/menu";
+import { planRepoGuids } from "../../lib/planRepos";
 import * as m from "../../paraglide/messages";
 import {
   normalizeContainerName,
@@ -247,15 +247,13 @@ export const SidebarContainersSection: React.FC<{
             : formatContainerCount(targets.length);
           const tooltipContent = containerNames.join(", ") || plan.id;
 
-          const sel = create(OpSelectorSchema, {
-            originalInstanceKeyid: "",
-            planId: plan.id,
-            repoGuid: reposById[plan.repo]?.guid,
-          });
           return (
             <SidebarNavRow
               key={plan.id}
-              icon={<IconForResource selector={sel} />}
+              icon={<IconForPlan
+                  planId={plan.id}
+                  repoGuids={planRepoGuids(plan, reposById)}
+                />}
               label={plan.id}
               subtitle={subtitle}
               tooltipContent={tooltipContent}

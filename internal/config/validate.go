@@ -293,6 +293,10 @@ func validatePlan(plan *v1.Plan, repos map[string]*v1.Repo) error {
 		err = multierror.Append(err, fmt.Errorf("repo %q not found", plan.Repo))
 	}
 
+	if e := validateAdditionalRepos(plan, repos); e != nil {
+		err = multierror.Append(err, e)
+	}
+
 	if plan.Retention != nil {
 		if e := protoutil.ValidateRetentionPolicy(plan.Retention); e != nil {
 			err = multierror.Append(err, fmt.Errorf("retention: %w", e))
@@ -442,8 +446,42 @@ func validatePeer(peer *v1.Multihost_Peer, isKnownHost bool) error {
 	return nil
 }
 
+// validateAdditionalRepos checks that every additional repo exists and is a
+// repository distinct from the plan's other repos. Operations and schedules are
+// keyed by repo GUID, so two repos sharing one (the same repository configured
+// twice, or a file-level copy of it) could not be told apart.
+func validateAdditionalRepos(plan *v1.Plan, repos map[string]*v1.Repo) error {
+	var err error
+	seenIDs := map[string]bool{plan.Repo: true}
+	idByGUID := map[string]string{}
+	if primary := repos[plan.Repo]; primary.GetGuid() != "" {
+		idByGUID[primary.GetGuid()] = plan.Repo
+	}
+	for _, id := range plan.AdditionalRepos {
+		if seenIDs[id] {
+			err = multierror.Append(err, fmt.Errorf("additional repo %q is listed more than once", id))
+			continue
+		}
+		seenIDs[id] = true
+		repo, ok := repos[id]
+		if !ok {
+			err = multierror.Append(err, fmt.Errorf("additional repo %q not found", id))
+			continue
+		}
+		if guid := repo.GetGuid(); guid != "" {
+			if other, dup := idByGUID[guid]; dup {
+				err = multierror.Append(err, fmt.Errorf("additional repo %q is the same repository as %q", id, other))
+				continue
+			}
+			idByGUID[guid] = id
+		}
+	}
+	return err
+}
+
 // cleanupOrphanedRemoteReposAndPlans removes repos whose originInstanceId no
-// longer matches any peer, then removes plans that reference those deleted repos.
+// longer matches any peer, then drops those repos from the plans that use them,
+// removing plans left without any repo.
 func cleanupOrphanedRemoteReposAndPlans(c *v1.Config) {
 	// Collect all peer instance IDs
 	peerIDs := make(map[string]struct{})
@@ -472,12 +510,20 @@ func cleanupOrphanedRemoteReposAndPlans(c *v1.Config) {
 		return
 	}
 
-	// Remove plans that reference deleted repos
 	c.Plans = slices.DeleteFunc(c.Plans, func(p *v1.Plan) bool {
-		if _, ok := removedRepos[p.Repo]; ok {
-			zap.S().Infof("removing plan %q referencing orphaned remote repo %q", p.Id, p.Repo)
+		isRemoved := func(id string) bool {
+			_, ok := removedRepos[id]
+			return ok
+		}
+		before := PlanRepoIDs(p)
+		if !slices.ContainsFunc(before, isRemoved) {
+			return false
+		}
+		if !RetainPlanRepos(p, func(id string) bool { return !isRemoved(id) }) {
+			zap.S().Infof("removing plan %q referencing orphaned remote repos %q", p.Id, before)
 			return true
 		}
+		zap.S().Infof("dropped orphaned remote repos from plan %q, now backing up to %q", p.Id, PlanRepoIDs(p))
 		return false
 	})
 }

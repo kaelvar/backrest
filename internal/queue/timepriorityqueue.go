@@ -3,6 +3,7 @@ package queue
 import (
 	"container/heap"
 	"context"
+	"sync/atomic"
 	"time"
 )
 
@@ -10,6 +11,7 @@ import (
 type TimePriorityQueue[T equals[T]] struct {
 	tqueue TimeQueue[priorityEntry[T]]
 	ready  GenericHeap[priorityEntry[T]]
+	seq    atomic.Uint64
 }
 
 func NewTimePriorityQueue[T equals[T]]() *TimePriorityQueue[T] {
@@ -124,7 +126,7 @@ func (t *TimePriorityQueue[T]) RemoveFunc(match func(T) bool) (T, bool) {
 }
 
 func (t *TimePriorityQueue[T]) Enqueue(at time.Time, priority int, v T) {
-	t.tqueue.Enqueue(at, priorityEntry[T]{at, priority, v})
+	t.tqueue.Enqueue(at, priorityEntry[T]{at, priority, t.seq.Add(1), v})
 }
 
 func (t *TimePriorityQueue[T]) Dequeue(ctx context.Context) T {
@@ -177,11 +179,20 @@ func (t *TimePriorityQueue[T]) Dequeue(ctx context.Context) T {
 type priorityEntry[T equals[T]] struct {
 	at       time.Time
 	priority int
+	seq      uint64 // enqueue order
 	v        T
 }
 
 func (t priorityEntry[T]) Less(other priorityEntry[T]) bool {
-	return t.priority > other.priority
+	if t.priority != other.priority {
+		return t.priority > other.priority
+	}
+	// Run equal priorities in the order they were due, then enqueued, so that the
+	// repos of a plan are always backed up in the order they are configured.
+	if !t.at.Equal(other.at) {
+		return t.at.Before(other.at)
+	}
+	return t.seq < other.seq
 }
 
 func (t priorityEntry[T]) Eq(other priorityEntry[T]) bool {

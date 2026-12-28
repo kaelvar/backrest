@@ -29,6 +29,7 @@ import {
   TabsTrigger,
 } from "../../components/ui/tabs";
 import { MAX_OPERATION_HISTORY } from "../../constants";
+import { planRepoIds } from "../../lib/planRepos";
 import * as m from "../../paraglide/messages";
 import { RepoProps } from "../../state/peerStates";
 import { OperationListView } from "../operations/OperationListView";
@@ -153,7 +154,7 @@ export const RepoView = ({
   };
 
   const linkedPlansCount =
-    config?.plans.filter((p) => p.repo === repoInConfig.id).length ?? 0;
+    config?.plans.filter((p) => planRepoIds(p).includes(repoInConfig.id)).length ?? 0;
   const pruneSchedule = formatScheduleSummary(
     repoInConfig.prunePolicy?.schedule,
   );

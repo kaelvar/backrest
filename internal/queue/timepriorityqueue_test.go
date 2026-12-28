@@ -31,6 +31,23 @@ func TestTPQPriority(t *testing.T) {
 	}
 }
 
+func TestTPQEqualPriorityRunsInDueThenEnqueueOrder(t *testing.T) {
+	t.Parallel()
+	tpq := NewTimePriorityQueue[val]()
+
+	base := time.Now().Add(-time.Minute)
+	tpq.Enqueue(base.Add(time.Second), 1, val{50})
+	for i := 0; i < 50; i++ {
+		tpq.Enqueue(base, 1, val{i})
+	}
+
+	for i := 0; i <= 50; i++ {
+		if v := tpq.Dequeue(context.Background()); v.v != i {
+			t.Fatalf("dequeue %d: got %d", i, v.v)
+		}
+	}
+}
+
 func TestTPQMixedReadinessStates(t *testing.T) {
 	t.Parallel()
 	tpq := NewTimePriorityQueue[val]()

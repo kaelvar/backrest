@@ -84,6 +84,9 @@ function cellKind(
       worst = cat;
     }
   }
+  // Only plans with several repos have an overdue day with backups: one repo was
+  // backed up to, another was not.
+  if (worst === "ok" && bucket?.overdue) return "warn";
   // A day with operations but no recognized status (e.g. only in-progress).
   return worst ?? "other";
 }

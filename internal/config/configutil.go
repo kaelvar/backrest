@@ -3,6 +3,7 @@ package config
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 
 	v1 "github.com/garethgeorge/backrest/gen/go/v1"
 )
@@ -14,6 +15,35 @@ func FindPlan(cfg *v1.Config, planID string) *v1.Plan {
 		}
 	}
 	return nil
+}
+
+// PlanRepoIDs returns the IDs of every repo the plan backs up to, primary first.
+func PlanRepoIDs(plan *v1.Plan) []string {
+	ids := make([]string, 0, 1+len(plan.GetAdditionalRepos()))
+	if plan.GetRepo() != "" {
+		ids = append(ids, plan.GetRepo())
+	}
+	return append(ids, plan.GetAdditionalRepos()...)
+}
+
+// PlanUsesRepo reports whether the plan backs up to the repo with the given ID.
+func PlanUsesRepo(plan *v1.Plan, repoID string) bool {
+	return slices.Contains(PlanRepoIDs(plan), repoID)
+}
+
+// RetainPlanRepos drops the plan's repos for which keep returns false, promoting
+// the first remaining one to primary. It reports whether any repo remains.
+func RetainPlanRepos(plan *v1.Plan, keep func(repoID string) bool) bool {
+	ids := slices.DeleteFunc(PlanRepoIDs(plan), func(id string) bool { return !keep(id) })
+	if len(ids) == 0 {
+		return false
+	}
+	plan.Repo = ids[0]
+	plan.AdditionalRepos = nil
+	if len(ids) > 1 {
+		plan.AdditionalRepos = ids[1:]
+	}
+	return true
 }
 
 func FindRepo(cfg *v1.Config, repoID string) *v1.Repo {

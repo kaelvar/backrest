@@ -27,33 +27,24 @@ type Multihost_Permission_Type int32
 const (
 	Multihost_Permission_PERMISSION_UNKNOWN Multihost_Permission_Type = 0
 	// Granted on a knownHost (by client → host): the local instance pushes
-	//
-	//	operations for in-scope repos/plans up to that known host, and
-	//	exposes those resource IDs/GUIDs in the resource list it sends.
-	//
+	//   operations for in-scope repos/plans up to that known host, and
+	//   exposes those resource IDs/GUIDs in the resource list it sends.
 	// Granted on an authorizedClient: no effect. The host never pushes
-	//
-	//	operations down to clients.
+	//   operations down to clients.
 	Multihost_Permission_PERMISSION_READ_OPERATIONS Multihost_Permission_Type = 1
 	// Granted on an authorizedClient (by host → client): in-scope repos/plans
-	//
-	//	are included in the host's RemoteConfig and resource list sent to
-	//	the client (read-only view of host config).
-	//
+	//   are included in the host's RemoteConfig and resource list sent to
+	//   the client (read-only view of host config).
 	// Granted on a knownHost (by client → host): in-scope repos/plans are
-	//
-	//	included in the client's RemoteConfig and resource list sent to the
-	//	host (read-only view of client config).
+	//   included in the client's RemoteConfig and resource list sent to the
+	//   host (read-only view of client config).
 	Multihost_Permission_PERMISSION_READ_CONFIG Multihost_Permission_Type = 2
 	// Granted on an authorizedClient (by host → client): same view as
-	//
-	//	READ_CONFIG. There is no client→host SetConfig path, so the "write"
-	//	half is currently a no-op on the host side.
-	//
+	//   READ_CONFIG. There is no client→host SetConfig path, so the "write"
+	//   half is currently a no-op on the host side.
 	// Granted on a knownHost (by client → host): everything READ_CONFIG does,
-	//
-	//	plus the client accepts SetConfig from the host for in-scope IDs
-	//	(create/update/delete plans, create/update/delete repos).
+	//   plus the client accepts SetConfig from the host for in-scope IDs
+	//   (create/update/delete plans, create/update/delete repos).
 	Multihost_Permission_PERMISSION_READ_WRITE_CONFIG Multihost_Permission_Type = 3
 	// Both peers must grant this for shared repos to flow:
 	//   - Granted on an authorizedClient (by host → client): host pushes
@@ -64,7 +55,6 @@ const (
 	//     shared repos that are new or already owned by this host. Always
 	//     evaluated scope-lessly on the client — scopes are ignored here
 	//     because the client doesn't pre-know the incoming repo IDs.
-	//
 	// If either side is missing the grant, no shared repos are transferred.
 	Multihost_Permission_PERMISSION_RECEIVE_SHARED_REPOS Multihost_Permission_Type = 4
 )
@@ -965,6 +955,7 @@ type Plan struct {
 	BackupFlags     []string               `protobuf:"bytes,10,rep,name=backup_flags,proto3" json:"backup_flags,omitempty"`                                 // extra flags to set when running a backup command.
 	SkipIfUnchanged bool                   `protobuf:"varint,13,opt,name=skip_if_unchanged,json=skipIfUnchanged,proto3" json:"skip_if_unchanged,omitempty"` // skip the backup if no changes are detected.
 	Docker          *DockerPlanConfig      `protobuf:"bytes,14,opt,name=docker,proto3" json:"docker,omitempty"`                                             // optional: marks this plan as a Docker container backup plan.
+	AdditionalRepos []string               `protobuf:"bytes,15,rep,name=additional_repos,json=additionalRepos,proto3" json:"additional_repos,omitempty"`    // optional: IDs of further repos to back up to, each with its own backup run, snapshots and retention.
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -1072,6 +1063,13 @@ func (x *Plan) GetSkipIfUnchanged() bool {
 func (x *Plan) GetDocker() *DockerPlanConfig {
 	if x != nil {
 		return x.Docker
+	}
+	return nil
+}
+
+func (x *Plan) GetAdditionalRepos() []string {
+	if x != nil {
+		return x.AdditionalRepos
 	}
 	return nil
 }
@@ -2918,7 +2916,7 @@ const file_v1_config_proto_rawDesc = "" +
 	"\x06Engine\x12\x16\n" +
 	"\x12ENGINE_UNSPECIFIED\x10\x00\x12\x11\n" +
 	"\rENGINE_RESTIC\x10\x01\x12\x11\n" +
-	"\rENGINE_RUSTIC\x10\x02\"\x8f\x03\n" +
+	"\rENGINE_RUSTIC\x10\x02\"\xba\x03\n" +
 	"\x04Plan\x12\x16\n" +
 	"\x02id\x18\x01 \x01(\tB\x06\x8a\xb5\x18\x02\x18\x01R\x02id\x12\x12\n" +
 	"\x04repo\x18\x02 \x01(\tR\x04repo\x12\x14\n" +
@@ -2931,7 +2929,8 @@ const file_v1_config_proto_rawDesc = "" +
 	"\fbackup_flags\x18\n" +
 	" \x03(\tR\fbackup_flags\x12*\n" +
 	"\x11skip_if_unchanged\x18\r \x01(\bR\x0fskipIfUnchanged\x12,\n" +
-	"\x06docker\x18\x0e \x01(\v2\x14.v1.DockerPlanConfigR\x06dockerJ\x04\b\x03\x10\x04J\x04\b\x06\x10\aJ\x04\b\v\x10\f\"M\n" +
+	"\x06docker\x18\x0e \x01(\v2\x14.v1.DockerPlanConfigR\x06docker\x12)\n" +
+	"\x10additional_repos\x18\x0f \x03(\tR\x0fadditionalReposJ\x04\b\x03\x10\x04J\x04\b\x06\x10\aJ\x04\b\v\x10\f\"M\n" +
 	"\x10DockerPlanConfig\x129\n" +
 	"\n" +
 	"containers\x18\x01 \x03(\v2\x19.v1.DockerContainerTargetR\n" +
